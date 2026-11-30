@@ -85,7 +85,7 @@ def summarize(result, gift):
     }
 
 
-if __name__ == "__main__":
+def build_report():
     baseline = summarize(run(0), 0)
     donation = summarize(run(GIFT), GIFT)
     report = {
@@ -111,8 +111,17 @@ if __name__ == "__main__":
             "https://www.irs.gov/taxtopics/tc506",
         ],
     }
-    print(json.dumps(report, indent=2))
-    Path(__file__).with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")
     assert not baseline["tax_unit_itemizes"] and not donation["tax_unit_itemizes"]
     assert baseline["adjusted_gross_income"] == donation["adjusted_gross_income"]
     assert report["net_resource_gain_after_gift"] > 0
+    return report
+
+
+def main():
+    report = build_report()
+    print(json.dumps(report, indent=2))
+    Path(__file__).with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    main()

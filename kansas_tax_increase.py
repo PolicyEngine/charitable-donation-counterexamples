@@ -56,7 +56,7 @@ def run(gift):
     }
 
 
-def main():
+def build_report():
     before, after = run(0), run(GIFT)
     report = {
         "hypothetical_household": True,
@@ -96,6 +96,11 @@ def main():
     assert report["net_income_tax_increase"] > 0
     assert abs(report["net_income_tax_increase"] - 5) < 0.01
     assert abs(report["resource_change_after_gift"] + 105) < 0.01
+    return report
+
+
+def main():
+    report = build_report()
     print(json.dumps(report, indent=2))
     Path(__file__).with_suffix(".json").write_text(json.dumps(report, indent=2) + "\n")
     return report

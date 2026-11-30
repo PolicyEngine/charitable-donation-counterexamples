@@ -9,11 +9,24 @@ import argparse
 import gc
 import importlib.metadata as md
 import json
-import pickle
+import math
 import time
 from pathlib import Path
 
 import policyengine as pe
+
+from population_run import (
+    CURRENT,
+    DEFAULT_AMOUNTS,
+    PRIVATE,
+    check_bundle,
+    load_run,
+    new_run,
+    read_pickle,
+    save_pickle,
+    scenario_paths,
+    write_json,
+)
 
 CORE_OUTPUTS = [
     "household_net_income",
@@ -62,24 +75,30 @@ def snapshot(sim, year):
     return results
 
 
-def save_pickle(path, value):
-    with path.open("wb") as handle:
-        pickle.dump(value, handle, protocol=pickle.HIGHEST_PROTOCOL)
-
-
-def search(amounts, year, reuse_baseline=False):
-    private = Path("private_outputs")
-    private.mkdir(exist_ok=True)
+def search(amounts, year, reuse_baseline=False, *, baseline_only=False, run=None):
+    amounts = tuple(float(amount) for amount in amounts)
+    if (
+        not amounts
+        or len(set(amounts)) != len(amounts)
+        or any(amount < 0 or not math.isfinite(amount) for amount in amounts)
+    ):
+        raise ValueError("Declare distinct, finite, nonnegative gift amounts")
+    if reuse_baseline:
+        if baseline_only or len(amounts) != 1:
+            raise ValueError("Run each independent scenario in its own process")
+        run, manifest = load_run(run)
+        if manifest["summary"]["year"] != year:
+            raise ValueError("Population baseline has a different tax year")
+        if amounts[0] not in scenario_paths(run, manifest):
+            raise ValueError("Gift amount was not declared in this population run")
+    else:
+        run = new_run() if run is None else run.resolve()
+        if run.parent != PRIVATE.resolve() or (run / "manifest.json").exists():
+            raise ValueError("Use a new run directory under private_outputs")
     log("loading certified default US dataset")
     base = pe.us.managed_microsimulation()
     if reuse_baseline:
-        assert len(amounts) == 1, "Run each independent scenario in its own process"
-        with (private / "provenance.pkl").open("rb") as handle:
-            previous = pickle.load(handle)
-        for key in ("bundle_id", "runtime_dataset_sha256"):
-            assert previous[key] == base.policyengine_bundle[key]
-    else:
-        save_pickle(private / "provenance.pkl", base.policyengine_bundle)
+        check_bundle(manifest, base.policyengine_bundle)
     log(f"bundle: {json.dumps(base.policyengine_bundle, default=str)}")
     heads = base.calc("is_tax_unit_head", period=year)
     heads_per_unit = base.calc("is_tax_unit_head", period=year, map_to="tax_unit")
@@ -102,36 +121,43 @@ def search(amounts, year, reuse_baseline=False):
     )
 
     if reuse_baseline:
-        with (private / "baseline.pkl").open("rb") as handle:
-            baseline = pickle.load(handle)
-        with (private / "household_ids.pkl").open("rb") as handle:
-            assert household_ids.equals(pickle.load(handle))
+        baseline = read_pickle(run / manifest["baseline"])
+        assert household_ids.equals(read_pickle(run / manifest["household_ids"]))
         assert baseline["charitable_cash_donations"].equals(cash_by_household)
     else:
         baseline = snapshot(base, year)
-        save_pickle(private / "baseline.pkl", baseline)
-        save_pickle(private / "household_ids.pkl", household_ids)
-        save_pickle(private / "person_households.pkl", person_households)
-    assert baseline["household_net_income"].notna().all()
-    public = {
-        "year": year,
-        "versions": {
-            p: md.version(p)
-            for p in ("policyengine", "policyengine-us", "policyengine-core")
-        },
-        "provenance": base.policyengine_bundle,
-        "raw_household_records": len(household_ids),
-        "raw_tax_unit_records": len(heads_per_unit),
-        "raw_tax_unit_records_without_a_head": no_head_units,
-        "design": "Add gift to each model tax-unit head on top of baseline cash gifts; child-only units without a head receive no added gift; no special state donation credit inputs.",
-        "candidate_status": "Unverified screen; individual reruns and source checks required before interpreting as real tax-law exceptions.",
-        "scenarios": [],
-    }
-    if reuse_baseline and Path("population_summary.json").exists():
-        public = json.loads(Path("population_summary.json").read_text())
-        assert public["year"] == year
-    if not amounts:
-        Path("population_summary.json").write_text(json.dumps(public, indent=2) + "\n")
+        manifest = {
+            "baseline": "baseline.pkl",
+            "household_ids": "household_ids.pkl",
+            "replay": "candidate_replays.json",
+            "scenarios": {
+                str(amount): f"ordinary_cash_gift_{index}.pkl"
+                for index, amount in enumerate(amounts)
+            },
+            "summary": {
+                "year": year,
+                "versions": {
+                    p: md.version(p)
+                    for p in ("policyengine", "policyengine-us", "policyengine-core")
+                },
+                "provenance": base.policyengine_bundle,
+                "raw_household_records": len(household_ids),
+                "raw_tax_unit_records": len(heads_per_unit),
+                "raw_tax_unit_records_without_a_head": no_head_units,
+                "design": "Add gift to each model tax-unit head on top of baseline cash gifts; child-only units without a head receive no added gift; no special state donation credit inputs.",
+                "candidate_status": "Unverified screen; individual reruns and source checks required before interpreting as real tax-law exceptions.",
+            },
+        }
+        assert baseline["household_net_income"].notna().all()
+        save_pickle(run / manifest["baseline"], baseline)
+        save_pickle(run / manifest["household_ids"], household_ids)
+        save_pickle(run / "person_households.pkl", person_households)
+        write_json(run / "manifest.json", manifest)
+        write_json(CURRENT, run.name)
+    if baseline_only:
+        return
+
+    paths = scenario_paths(run, manifest)
     for amount in amounts:
         log(f"starting additional gift ${amount:g} per tax unit")
         name = f"ordinary_cash_gift_{amount:g}"
@@ -150,6 +176,9 @@ def search(amounts, year, reuse_baseline=False):
         input_tolerance = original_cash.abs() * 2e-7 + 0.001
         assert ((stored_cash - intended_cash).abs() <= input_tolerance).all()
         out = snapshot(scenario, year)
+        if amount == 0:
+            for key, expected in baseline.items():
+                assert expected.equals(out[key]), f"Zero-gift control changed {key}"
         delta = {key: out[key] - baseline[key] for key in baseline}
         added_gift = out["charitable_cash_donations"] - cash_by_household
         gift_tolerance = cash_by_household.abs() * 2e-7 + 0.02
@@ -168,9 +197,6 @@ def search(amounts, year, reuse_baseline=False):
         tax_saving = -delta["household_tax"]
         benefit_gain = delta["household_benefits"]
         assert net_gain.notna().all() and tax_saving.notna().all()
-        if amount == 0:
-            for key, change in delta.items():
-                assert change.abs().max() <= 0.02, f"Zero-gift control changed {key}"
         # Float32 model monetary arrays can jump several dollars at very high
         # incomes. Screen conservatively, then reproduce candidate households.
         tolerance = (
@@ -202,9 +228,11 @@ def search(amounts, year, reuse_baseline=False):
             ),
             "maximum_accounting_residual": float(identity_error.abs().max()),
         }
+        path = paths[amount]
         save_pickle(
-            private / f"{name}.pkl",
+            path,
             {
+                "summary": row,
                 "delta": delta,
                 "added_gift": added_gift,
                 "net_gain": net_gain,
@@ -215,18 +243,10 @@ def search(amounts, year, reuse_baseline=False):
                 "numerical_tolerance": tolerance,
             },
         )
-        public["scenarios"] = [
-            item
-            for item in public["scenarios"]
-            if item["additional_gift_per_tax_unit"] != amount
-        ] + [row]
-        Path("population_summary.json").write_text(
-            json.dumps(public, indent=2, default=str) + "\n"
-        )
         log(json.dumps(row))
         # Retain a list of suspicious household IDs only in the ignored output.
         save_pickle(
-            private / f"{name}_candidates.pkl",
+            path.with_stem(f"{path.stem}_candidates"),
             {
                 "better_off_ids": household_ids[mask],
                 "top_ids": household_ids.loc[
@@ -240,6 +260,11 @@ def search(amounts, year, reuse_baseline=False):
         gc.collect()
     if not reuse_baseline:
         assert base.calc("charitable_cash_donations", period=year).equals(original_cash)
+    del base, baseline
+    if all(path.is_file() for path in paths.values()) and load_run()[0] == run:
+        public = manifest["summary"]
+        public["scenarios"] = [read_pickle(path)["summary"] for path in paths.values()]
+        write_json(Path("population_summary.json"), public)
     log("all requested full scenarios completed")
 
 
@@ -248,8 +273,13 @@ if __name__ == "__main__":
     parser.add_argument("--year", type=int, default=2026)
     parser.add_argument("--reuse-baseline", action="store_true")
     parser.add_argument("--baseline-only", action="store_true")
-    parser.add_argument(
-        "--amounts", nargs="+", type=float, default=[0, 1, 10, 100, 1_000, 10_000]
-    )
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--amounts", nargs="+", type=float, default=DEFAULT_AMOUNTS)
     args = parser.parse_args()
-    search([] if args.baseline_only else args.amounts, args.year, args.reuse_baseline)
+    search(
+        args.amounts,
+        args.year,
+        args.reuse_baseline,
+        baseline_only=args.baseline_only,
+        run=args.run,
+    )

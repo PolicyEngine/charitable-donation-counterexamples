@@ -31,18 +31,7 @@
   },
   {
     "additional_gift_per_tax_unit": 100.0,
-    "unverified_candidate_counts_by_state": {
-      "MD": {
-        "raw_records": 1,
-        "weighted_households": 0.006142606493085623,
-        "maximum_net_gain": 1166.6416015625
-      },
-      "VA": {
-        "raw_records": 1,
-        "weighted_households": 0.01900145784020424,
-        "maximum_net_gain": 160.484375
-      }
-    },
+    "unverified_candidate_counts_by_state": {},
     "mean_added_gift_per_household": 132.6988790682166,
     "mean_household_tax_reduction": 14.29857003263396,
     "mean_net_income_change_after_gift": -118.4003693929688,
@@ -52,23 +41,7 @@
   },
   {
     "additional_gift_per_tax_unit": 1000.0,
-    "unverified_candidate_counts_by_state": {
-      "DC": {
-        "raw_records": 1,
-        "weighted_households": 0.005662649404257536,
-        "maximum_net_gain": 869.625
-      },
-      "NE": {
-        "raw_records": 1,
-        "weighted_households": 0.0018996187718585134,
-        "maximum_net_gain": 644.125
-      },
-      "MD": {
-        "raw_records": 1,
-        "weighted_households": 0.006142606493085623,
-        "maximum_net_gain": 536.1884765625
-      }
-    },
+    "unverified_candidate_counts_by_state": {},
     "mean_added_gift_per_household": 1326.9887887460939,
     "mean_household_tax_reduction": 144.26140799904482,
     "mean_net_income_change_after_gift": -1182.7273883090104,

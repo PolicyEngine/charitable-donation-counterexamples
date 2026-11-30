@@ -6,8 +6,14 @@ from pathlib import Path
 
 import policyengine as pe
 
+AZ_QCO_CAP_2026 = 506
+
 
 def us_case(state: str, donation: float, *, qco: bool = False) -> dict:
+    if qco and (state != "AZ" or not 0 <= donation <= AZ_QCO_CAP_2026):
+        raise ValueError(
+            f"The Arizona QCO example requires a fully credited gift up to ${AZ_QCO_CAP_2026}"
+        )
     # A full state credit removes the gift's federal charitable deduction.
     # These two inputs therefore represent different statutory treatments.
     result = pe.us.calculate_household(
@@ -88,8 +94,8 @@ def uk_savings_case(donation: float) -> dict:
     }
 
 
-def main():
-    results = {
+def build_report():
+    return {
         "versions": {
             p: md.version(p)
             for p in ["policyengine", "policyengine-us", "policyengine-uk"]
@@ -100,6 +106,10 @@ def main():
         "arizona_qco": [us_case("AZ", d, qco=True) for d in (0, 500)],
         "uk_savings": [uk_savings_case(d) for d in (0, 1)],
     }
+
+
+def main():
+    results = build_report()
     Path("results.json").write_text(json.dumps(results, indent=2) + "\n")
     print(json.dumps(results, indent=2))
 

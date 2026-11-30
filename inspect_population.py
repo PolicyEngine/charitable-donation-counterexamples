@@ -1,44 +1,46 @@
 """Inspect population candidates without publishing record-level data."""
 
 import json
-import pickle
+from hashlib import file_digest
 from pathlib import Path
 
 import pandas as pd
 import us
 
 
-def read_pickle(path):
-    with path.open("rb") as handle:
-        return pickle.load(handle)
+from population_run import load_run, read_pickle, scenario_paths, screen_hits
 
 
 def main():
-    private = Path("private_outputs")
-    ids = read_pickle(private / "household_ids.pkl")
+    run, manifest = load_run()
+    ids = read_pickle(run / manifest["household_ids"])
     # Geography is an input label only. Aggregates below remain MicroSeries
     # operations; no raw survey weights are fetched or reconstructed.
-    households = pd.read_hdf("data/populace_us_2024.h5", "household")
+    provenance = manifest["summary"]["provenance"]
+    dataset = Path(provenance["runtime_dataset_source"])
+    with dataset.open("rb") as handle:
+        if file_digest(handle, "sha256").hexdigest() != provenance["runtime_dataset_sha256"]:
+            raise ValueError("Inspection dataset does not match the population run")
+    households = pd.read_hdf(dataset, "household")
     fips_by_id = households.set_index("household_id")["state_fips"]
     states = ids.map(fips_by_id).map(
         lambda code: us.states.lookup(str(int(code)).zfill(2)).abbr
     )
     reports = []
-    for path in sorted(private.glob("ordinary_cash_gift_[0-9]*.pkl")):
-        if path.stem.endswith("_candidates"):
-            continue
-        amount = float(path.stem.removeprefix("ordinary_cash_gift_"))
+    for amount, path in sorted(scenario_paths(run, manifest).items()):
         result = read_pickle(path)
         gain = result["net_gain"]
-        tolerance = result["numerical_tolerance"]
-        candidate = (gain > tolerance) & (result["added_gift"] > 0)
+        candidate, _ = screen_hits(result)
         counts = {}
         for state in states[candidate].unique():
             keep = candidate & (states == state)
+            state_gains = gain[keep]
+            if len(state_gains) < 2:
+                continue
             counts[state] = {
-                "raw_records": len(gain[keep]),
+                "raw_records": len(state_gains),
                 "weighted_households": float(keep.sum()),
-                "maximum_net_gain": float(gain[keep].max()),
+                "maximum_net_gain": float(state_gains.max()),
             }
         report = {
             "additional_gift_per_tax_unit": amount,
@@ -79,7 +81,7 @@ def main():
                     },
                 }
             )
-        (private / f"{path.stem}_inspection.json").write_text(
+        path.with_stem(f"{path.stem}_inspection").with_suffix(".json").write_text(
             json.dumps(rows, indent=2) + "\n"
         )
     Path("population_inspection_summary.json").write_text(
